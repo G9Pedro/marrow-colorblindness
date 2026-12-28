@@ -1,0 +1,20 @@
+// Unofficial Marrow port of ColorBlindness (MIT).
+// Not made by, endorsed by, or affiliated with the upstream author.
+Mod {
+    id: "colorblindness"
+    name: "ColorBlindness (Unofficial Marrow Port)"
+    version: "0.0.1"
+    description: "Eight color blindness effects that change the colors of the screen, for packs, commands and other mods. Unofficial Marrow port of ColorBlindness."
+    side: .Both
+    sdk: "^0.3.19"
+    mc: ["26.4.1"]
+    license: "MIT"
+    authors: ["G9Pedro", "Cech12 (upstream)"]
+    repo: "https://github.com/G9Pedro/marrow-colorblindness"
+    homepage: "https://github.com/G9Pedro/marrow-colorblindness"
+    issues: "https://github.com/G9Pedro/marrow-colorblindness/issues"
+    icon: "assets/colorblindness/icon.png"
+    caps: [.WorldRead, .Assets, .Render]
+    hooks: [.Shutdown, .WorldRenderInstanced]
+    deps: []
+}

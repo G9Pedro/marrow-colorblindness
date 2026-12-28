@@ -1,0 +1,144 @@
+namespace colorblindness
+
+// The colour matrices and the one screen pass that applies them.
+
+priv const SHADER: str = "assets/colorblindness/data/color.bin"
+priv const SHADER_MAX: u64 = 65536u64
+/// Late, so the colours of other mods' finished-frame effects are changed too.
+priv const PRIORITY: i32 = 1000i32
+
+/// A 3x3 colour matrix, row by row: what red, green and blue of the result are made of.
+pub struct Matrix {
+    pub m: [f32; 9]
+}
+
+/// Upstream's matrix of one effect.
+pub fn matrix(effect: u64) -> Matrix {
+    Matrix {
+        m: match effect {
+            0u64 => [0.618f32, 0.32f32, 0.062f32, 0.163f32, 0.775f32, 0.062f32, 0.163f32, 0.32f32, 0.516f32],
+            1u64 => [0.299f32, 0.587f32, 0.114f32, 0.299f32, 0.587f32, 0.114f32, 0.299f32, 0.587f32, 0.114f32],
+            2u64 => [0.8f32, 0.2f32, 0.0f32, 0.25833f32, 0.74167f32, 0.0f32, 0.0f32, 0.14167f32, 0.85833f32],
+            3u64 => [0.625f32, 0.375f32, 0.0f32, 0.7f32, 0.3f32, 0.0f32, 0.0f32, 0.3f32, 0.7f32],
+            4u64 => [0.81667f32, 0.18333f32, 0.0f32, 0.33333f32, 0.66667f32, 0.0f32, 0.0f32, 0.125f32, 0.875f32],
+            5u64 => [0.56667f32, 0.43333f32, 0.0f32, 0.55833f32, 0.44167f32, 0.0f32, 0.0f32, 0.24167f32, 0.75833f32],
+            6u64 => [0.96667f32, 0.03333f32, 0.0f32, 0.0f32, 0.73333f32, 0.26667f32, 0.0f32, 0.18333f32, 0.81667f32],
+            _ => [0.95f32, 0.05f32, 0.0f32, 0.0f32, 0.43333f32, 0.56667f32, 0.0f32, 0.475f32, 0.525f32],
+        }
+    }
+}
+
+priv fn has(active: u32, effect: u64) -> bool {
+    (active & (1u32 << effect.to_u32())) != 0u32
+}
+
+/// `next` applied after `first`.
+priv fn then(first: Matrix, next: Matrix) -> Matrix {
+    let out: Matrix = Matrix { m: [0.0f32; 9] }
+    for r in 0u64..3u64 {
+        for c in 0u64..3u64 {
+            out.m[r * 3u64 + c] = next.m[r * 3u64] * first.m[c] + next.m[r * 3u64 + 1u64] * first.m[3u64 + c] + next.m[r * 3u64 + 2u64] * first.m[6u64 + c]
+        }
+    }
+    out
+}
+
+/// The one matrix for a set of active effects, or `.None` when there is none. Upstream's rules:
+/// achromatopsia alone wins; else achromatomaly, then blue, green and red, where blindness wins over
+/// weakness of the same colour.
+pub fn combined(active: u32) -> Option<Matrix> {
+    if active == 0u32 {
+        return .None
+    }
+    if has(active, ACHROMATOPSIA) {
+        return .Some(matrix(ACHROMATOPSIA))
+    }
+    let out: Matrix = Matrix { m: [1.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32] }
+    if has(active, ACHROMATOMALY) {
+        out = then(out, matrix(ACHROMATOMALY))
+    }
+    let pairs: [(u64, u64); 3] = [(TRITANOPIA, TRITANOMALY), (DEUTERANOPIA, DEUTERANOMALY), (PROTANOPIA, PROTANOMALY)]
+    for p in 0u64..3u64 {
+        let (blind, weak): (u64, u64) = pairs[p]
+        if has(active, blind) {
+            out = then(out, matrix(blind))
+        } else if has(active, weak) {
+            out = then(out, matrix(weak))
+        }
+    }
+    .Some(out)
+}
+
+/// The bits of the colour effects the player on this screen has.
+priv fn active_effects() -> u32 needs { marrow.WorldRead } {
+    let effects: [marrow.ActiveEffect; 64] = [marrow.active_effect_empty(); 64]
+    let n: u64 = std.num.min(marrow.WorldRead.player_effects(marrow.LOCAL_PLAYER_ID, mut effects).to_u64(), 64u64)
+    let active: u32 = 0u32
+    for a in 0u64..n {
+        for i in 0u64..EFFECT_COUNT {
+            if effects[a].effect_hash == marrow.channel_hash(effect_id(i)) {
+                active |= 1u32 << i.to_u32()
+            }
+        }
+    }
+    active
+}
+
+/// The three rows as the shader reads them, each in four floats.
+priv fn push_bytes(mx: Matrix) -> [u8; 48] {
+    let out: [u8; 48] = [0u8; 48]
+    for r in 0u64..3u64 {
+        for c in 0u64..3u64 {
+            let bits: u32 = mx.m[r * 3u64 + c].to_bits()
+            for k in 0u64..4u64 {
+                out[r * 16u64 + c * 4u64 + k] = ((bits >> (k.to_u32() * 8u32)) & 0xFFu32).to_u8()
+            }
+        }
+    }
+    out
+}
+
+/// The shader, read from the mod's files the first time an effect is drawn.
+pub struct Client {
+    pub spv: Vec<u8>
+}
+
+priv fn load(mut out: Vec<u8>) needs { marrow.Assets } {
+    if out.len() > 0u64 {
+        return
+    }
+    let hash: u64 = marrow.channel_hash(SHADER)
+    let probe: [u8; 0] = []
+    let total: i64 = marrow.Assets.read_asset(hash, mut probe)
+    if total <= 0i64 || total.to_u64() > SHADER_MAX {
+        return
+    }
+    let buf: Vec<u8> = Vec.filled<u8>(total.to_u64(), 0u8)
+    if marrow.Assets.read_asset(hash, mut buf.view_of_mut()) == total {
+        for i in 0u64..buf.len() {
+            out.push(buf[i])
+        }
+    }
+}
+
+/// Each frame: one pass over the finished picture while a colour effect is active, nothing otherwise.
+pub fn on_world_render_instanced() needs { marrow.Core, marrow.WorldRead, marrow.Assets, marrow.Gpu } {
+    let .Some(mx) = combined(active_effects()) else { return }
+    let .Some(lease) = marrow.state_claim_client<std.Box<Client>>(|| std.Box.new<Client>(Client { spv: Vec.new<u8>() })) else { return }
+    defer marrow.state_release<std.Box<Client>>(move lease)
+    let sl: [Client] = std.Box.view_of_mut<Client>(mut lease.value)
+    load(mut sl[0u64].spv)
+    if sl[0u64].spv.len() > 0u64 {
+        let bytes: [u8; 48] = push_bytes(mx)
+        let none: [marrow.GpuBinding; 0] = []
+        // Marrow refuses this for a mod that a server sent. Then the world alone is filtered.
+        if marrow.Gpu.post_pass_final(PRIORITY, 0u8, sl[0u64].spv.view_of(), bytes, none) == 0u32 {
+            let _pass: u32 = marrow.Gpu.post_pass(PRIORITY, 0u8, false, sl[0u64].spv.view_of(), bytes)
+        }
+    }
+}
+
+/// Lets go of the shader.
+pub fn on_shutdown() needs { marrow.Core } {
+    marrow.state_drop_client<std.Box<Client>>()
+}

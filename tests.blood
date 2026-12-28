@@ -1,0 +1,154 @@
+namespace colorblindness
+
+// What is drawn for which effects, against upstream's matrices.
+
+priv fn new_world(ids: [u64]) -> std.sync.Shared<std.sync.Mutex<marrow.SimState>> {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = std.sync.Shared.new_mutex<marrow.SimState>(marrow.SimState.new())
+    let effects: Vec<marrow.ActiveEffect> = Vec.new<marrow.ActiveEffect>()
+    for i in 0u64..ids.len() {
+        let e: marrow.ActiveEffect = marrow.active_effect_empty()
+        e.effect_hash = ids[i]
+        e.duration_ticks = 200i32
+        effects.push(e)
+    }
+    marrow.sim_set_player_effects(sim, marrow.LOCAL_PLAYER_ID, effects.view_of())
+    // A SPIR-V header (magic, version 1.0, generator, bound, schema); the sim checks no more.
+    let header: [u8; 20] = [3u8, 2u8, 35u8, 7u8, 0u8, 0u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 8u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    let spv: Vec<u8> = header.to_vec()
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut st: marrow.SimState| {
+        st.assets.insert(marrow.channel_hash("assets/colorblindness/data/color.bin"), spv.clone())
+    })
+    sim
+}
+
+priv fn id(effect: u64) -> u64 {
+    marrow.channel_hash(effect_id(effect))
+}
+
+priv fn frame(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>) {
+    provide { marrow.SimHost(sim) } { on_world_render_instanced() }
+}
+
+priv fn passes(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>) -> u64 {
+    std.sync.Shared.with_mutex<marrow.SimState, u64>(sim, |mut st: marrow.SimState| -> u64 { st.vfx.final_post_passes.len() })
+}
+
+/// The push bytes of the only pass.
+priv fn pushed(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>) -> Vec<u8> {
+    std.sync.Shared.with_mutex<marrow.SimState, Vec<u8>>(sim, |mut st: marrow.SimState| -> Vec<u8> {
+        assert st.vfx.final_post_passes.len() == 1u64
+        st.vfx.final_post_passes[0u64].push_bytes.clone()
+    })
+}
+
+priv fn close_enough(a: f32, b: f32) -> bool {
+    a - b < 0.0001f32 && b - a < 0.0001f32
+}
+
+/// The colour a matrix makes of one colour.
+priv fn apply(mx: Matrix, c: [f32; 3]) -> [f32; 3] {
+    [
+        mx.m[0u64] * c[0u64] + mx.m[1u64] * c[1u64] + mx.m[2u64] * c[2u64],
+        mx.m[3u64] * c[0u64] + mx.m[4u64] * c[1u64] + mx.m[5u64] * c[2u64],
+        mx.m[6u64] * c[0u64] + mx.m[7u64] * c[1u64] + mx.m[8u64] * c[2u64],
+    ]
+}
+
+/// Checks that `active` changes a colour the same way as these effects drawn one after another.
+priv fn same_as(active: [u64], order: [u64]) {
+    let bits: u32 = 0u32
+    for i in 0u64..active.len() {
+        bits |= 1u32 << active[i].to_u32()
+    }
+    let .Some(one) = combined(bits) else {
+        assert false
+        return
+    }
+    let start: [f32; 3] = [0.9f32, 0.4f32, 0.15f32]
+    let want: [f32; 3] = start
+    for i in 0u64..order.len() {
+        want = apply(matrix(order[i]), want)
+    }
+    let got: [f32; 3] = apply(one, start)
+    for i in 0u64..3u64 {
+        assert close_enough(got[i], want[i])
+    }
+}
+
+test "each effect alone draws one pass with its matrix" {
+    for effect in 0u64..EFFECT_COUNT {
+        let sim = new_world([id(effect)])
+        frame(sim)
+        let want: Vec<u8> = push_bytes(matrix(effect)).to_vec()
+        let got: Vec<u8> = pushed(sim)
+        assert got.len() == 48u64
+        for i in 0u64..48u64 {
+            assert got[i] == want[i]
+        }
+        marrow.sim_close(move sim)
+    }
+}
+
+test "four effects are drawn with one pass that equals four passes" {
+    let sim = new_world([id(PROTANOPIA), id(DEUTERANOMALY), id(TRITANOPIA), id(ACHROMATOMALY)])
+    defer marrow.sim_close(move sim)
+    frame(sim)
+    assert passes(sim) == 1u64
+    same_as(
+        [ACHROMATOMALY, DEUTERANOMALY, PROTANOPIA, TRITANOPIA],
+        [ACHROMATOMALY, TRITANOPIA, DEUTERANOMALY, PROTANOPIA],
+    )
+}
+
+test "blindness wins over weakness of the same colour" {
+    same_as([PROTANOMALY, PROTANOPIA], [PROTANOPIA])
+    same_as([DEUTERANOMALY, DEUTERANOPIA], [DEUTERANOPIA])
+    same_as([TRITANOMALY, TRITANOPIA], [TRITANOPIA])
+}
+
+test "achromatopsia hides every other effect" {
+    same_as([ACHROMATOPSIA, PROTANOPIA, ACHROMATOMALY, TRITANOMALY], [ACHROMATOPSIA])
+}
+
+test "no row of a matrix adds up to more than one, so one pass never clips where four would not" {
+    for effect in 0u64..EFFECT_COUNT {
+        let mx: Matrix = matrix(effect)
+        for r in 0u64..3u64 {
+            let sum: f32 = mx.m[r * 3u64] + mx.m[r * 3u64 + 1u64] + mx.m[r * 3u64 + 2u64]
+            assert sum < 1.0001f32 && sum > 0.998f32
+        }
+    }
+}
+
+test "without a colour effect nothing is drawn" {
+    let sim = new_world([marrow.channel_hash("minecraft:blindness")])
+    defer marrow.sim_close(move sim)
+    frame(sim)
+    assert passes(sim) == 0u64
+    assert combined(0u32).is_none()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn all_but_one_without_allocating() -> bool {
+    combined(0xFDu32).is_some()
+}
+
+test "working out the matrix allocates nothing" {
+    assert all_but_one_without_allocating()
+}
+
+test "eight neutral effects are registered with upstream's colours" {
+    let b: content.ContentPackBuilder = content.ContentPackBuilder.new()
+    register_content(mut b)
+    let .Ok(raw) = content.ContentPackBuilder.finish_checked(move b) else {
+        assert false
+        return
+    }
+    let .Ok(view) = content.ContentPackView.open(raw.view_of()) else {
+        assert false
+        return
+    }
+    assert view.count(content.TBL_EFFECT) == 8u32
+    assert effect_color(DEUTERANOPIA) == 0x00D800FFu32
+    assert effect_color(ACHROMATOPSIA) == 0x383838FFu32
+}

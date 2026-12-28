@@ -1,0 +1,59 @@
+namespace colorblindness
+
+pub const NS: str = "colorblindness"
+/// Upstream's eight effects. The number of an effect is also its bit in a set of active effects.
+pub const EFFECT_COUNT: u64 = 8u64
+
+pub const ACHROMATOMALY: u64 = 0u64
+pub const ACHROMATOPSIA: u64 = 1u64
+pub const DEUTERANOMALY: u64 = 2u64
+pub const DEUTERANOPIA: u64 = 3u64
+pub const PROTANOMALY: u64 = 4u64
+pub const PROTANOPIA: u64 = 5u64
+pub const TRITANOMALY: u64 = 6u64
+pub const TRITANOPIA: u64 = 7u64
+
+/// Id of effect `i`.
+pub fn effect_id(i: u64) -> str {
+    match i {
+        0u64 => "colorblindness:achromatomaly",
+        1u64 => "colorblindness:achromatopsia",
+        2u64 => "colorblindness:deuteranomaly",
+        3u64 => "colorblindness:deuteranopia",
+        4u64 => "colorblindness:protanomaly",
+        5u64 => "colorblindness:protanopia",
+        6u64 => "colorblindness:tritanomaly",
+        _ => "colorblindness:tritanopia",
+    }
+}
+
+/// Particle and name colour of effect `i`, as RGBA.
+pub fn effect_color(i: u64) -> u32 {
+    match i {
+        0u64 => 0x646464FFu32,
+        1u64 => 0x383838FFu32,
+        2u64 => 0x009F00FFu32,
+        3u64 => 0x00D800FFu32,
+        4u64 => 0x9F0000FFu32,
+        5u64 => 0xD80000FFu32,
+        6u64 => 0x00009FFFu32,
+        _ => 0x0000D8FFu32,
+    }
+}
+
+/// Registers the effects. Like upstream they are neutral and do nothing to the body.
+pub fn register_content(mut pack: content.ContentPackBuilder) {
+    for i in 0u64..EFFECT_COUNT {
+        let id: str = effect_id(i)
+        pack.add_effect(NS, id[15u64..id.len()], content.EffectDef {
+            id_hash: 0u64
+            name_off: 0u32
+            name_len: 0u32
+            color_rgba: effect_color(i)
+            category: content.EFF_NEUTRAL
+            is_instant: false
+            tick_interval: 0u32
+            flags: 0u32
+        })
+    }
+}
